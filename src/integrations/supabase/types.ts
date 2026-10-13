@@ -14,7 +14,69 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      children: {
+        Row: {
+          adaptations: string | null
+          age_months: number | null
+          age_recorded: string | null
+          challenges: string | null
+          created_at: string
+          daily_minutes: number
+          dob: string | null
+          goals: string[]
+          id: string
+          interests: string[]
+          is_sample: boolean
+          language: string
+          nickname: string
+          parent_name: string | null
+          reminders: Json
+          school_stage: string | null
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          adaptations?: string | null
+          age_months?: number | null
+          age_recorded?: string | null
+          challenges?: string | null
+          created_at?: string
+          daily_minutes?: number
+          dob?: string | null
+          goals?: string[]
+          id?: string
+          interests?: string[]
+          is_sample?: boolean
+          language?: string
+          nickname: string
+          parent_name?: string | null
+          reminders?: Json
+          school_stage?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          adaptations?: string | null
+          age_months?: number | null
+          age_recorded?: string | null
+          challenges?: string | null
+          created_at?: string
+          daily_minutes?: number
+          dob?: string | null
+          goals?: string[]
+          id?: string
+          interests?: string[]
+          is_sample?: boolean
+          language?: string
+          nickname?: string
+          parent_name?: string | null
+          reminders?: Json
+          school_stage?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
