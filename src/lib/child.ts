@@ -71,7 +71,8 @@ export function ageLabel(months: number | null) {
 export function ageShort(months: number | null) {
   if (months == null) return "";
   if (months < 24) return `${months}m`;
-  return `${Math.floor(months / 12)}y ${months % 12}m`;
+  const y = Math.floor(months / 12), m = months % 12;
+  return m ? `${y}y ${m}m` : `${y}y`;
 }
 
 export function readReminders(v: unknown): Reminders {
@@ -166,7 +167,8 @@ export function draftError(d: ChildDraft): string | null {
   if (!n) return "Please add your child's nickname.";
   if (n.length > 40) return "Nickname can be up to 40 characters.";
   if (d.parent_name.trim().length > 40) return "Your name can be up to 40 characters.";
-  if (d.ageMode === "dob" && d.dob && d.dob > todayISO()) return "Date of birth can't be in the future.";
+  if (d.ageMode === "dob" && !d.dob) return "Please add your child's date of birth.";
+  if (d.ageMode === "dob" && d.dob > todayISO()) return "Date of birth can't be in the future.";
   if (d.challenges.length > 500 || d.adaptations.length > 500) return "Notes can be up to 500 characters.";
   return null;
 }
