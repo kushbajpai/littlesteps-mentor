@@ -8,6 +8,13 @@
       "when": 1791866720146,
       "tag": "0000_create_children",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1791915757933,
+      "tag": "0001_littlesteps_core",
+      "breakpoints": true
     }
   ]
 }

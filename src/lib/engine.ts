@@ -1,0 +1,1301 @@
+// Pure logic ported from the tested LittleSteps engine: dates, age, daily recommendations,
+// learning plans, progress, content validation, school templates, practice sheets and feedback.
+// No React or database access here, so everything is unit-testable.
+import {
+  ACTIVITIES,
+  CATEGORIES,
+  DAILY_THEMES,
+  FALLBACK_ACTIVITY,
+  PLAN_GOALS,
+  CONFIG,
+  type Activity,
+  type Category,
+  type DailyTheme,
+  type HabitDef,
+  type PlanGoal,
+} from "@/content";
+
+// ---------- Shared data shapes (stored per parent in user_docs) ----------
+export type Engagement = "loved" | "ok" | "not-today";
+export type Fit = "easy" | "right" | "hard";
+export type Completion = {
+  id: string;
+  activityId: string;
+  date: string;
+  at?: string;
+  engagement: Engagement | null;
+  fit: Fit | null;
+  reflection: string;
+};
+export type Journal = {
+  completions: Completion[];
+  saved: string[];
+  daily: Record<string, string>;
+  notes: { id: string; date: string; text: string }[];
+  weekly: { week: string; text: string }[];
+};
+export type Habits = { list: HabitDef[]; logs: Record<string, string[]> };
+export type PlanDay = {
+  day: number;
+  date: string;
+  activityId: string;
+  altId: string | null;
+  revisit: boolean;
+  status: "pending" | "done" | "skipped";
+  fit: Fit | null;
+  note: string;
+  review: boolean;
+  adjusted?: string;
+  version?: "easier" | "harder";
+};
+export type Plan = {
+  id: string;
+  goalId: string;
+  goalName: string;
+  length: number;
+  start: string;
+  paused: boolean;
+  days: PlanDay[];
+  reviews: Record<string, string>;
+  createdAt: string;
+};
+export type Plans = { active: Plan | null; history: Plan[] };
+export type ChecklistItem = { text: string; done: boolean };
+export type Assignment = {
+  id: string;
+  title: string;
+  subject: string;
+  type: string;
+  dueDate: string;
+  note: string;
+  schoolExpects: string;
+  materials: string[];
+  parentPrep: string[];
+  childCan: string[];
+  parentHelp: string[];
+  childExplanation: string;
+  steps: string[];
+  ideas: string[];
+  checklist: ChecklistItem[];
+  done: boolean;
+  source: "ai" | "template";
+  createdAt: string;
+};
+export type School = { assignments: Assignment[] };
+export type CoachMessage = {
+  role: "user" | "assistant";
+  content: string;
+  at?: string;
+  triage?: Triage;
+  source?: "library";
+  reason?: string;
+  partial?: boolean;
+};
+export type Conversation = {
+  id: string;
+  title: string;
+  messages: CoachMessage[];
+  updatedAt: string;
+};
+export type Coach = {
+  conversations: Conversation[];
+  currentId: string | null;
+  memory: { id: string; text: string }[];
+  shareProfile: boolean;
+};
+export type Triage = { level: string; title: string; text: string };
+
+// The engine's view of a child: what recommendations and plans need.
+export type EngineChild = {
+  dob?: string | null;
+  ageMonths?: number | null;
+  ageRecorded?: string | null;
+  interests?: string[];
+  duration?: number;
+};
+export type EngineProfile = { child: EngineChild; goals?: string[] };
+
+// ---------- Utilities ----------
+const pad = (n: number) => String(n).padStart(2, "0");
+export const todayKey = (d = new Date()) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const parseKey = (k: string) => {
+  const [y = 0, m = 1, d = 1] = String(k).split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+};
+export const addDays = (k: string, n: number) => {
+  const d = parseKey(k);
+  d.setDate(d.getDate() + n);
+  return todayKey(d);
+};
+export const daysBetween = (a: string, b: string) =>
+  Math.round((parseKey(b).getTime() - parseKey(a).getTime()) / 86400000);
+// FNV-1a with a final mixing step, so inputs that differ only slightly still give unrelated values.
+export const hash = (s: string) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967295;
+};
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+// "5 Jan", or "5 Jan 2027" when the year differs from today's.
+export const formatDate = (k: string | null | undefined, now = new Date()) => {
+  if (!k) return "";
+  const d = parseKey(k);
+  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
+  if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString("en-IN", opts);
+};
+export const escapeHtml = (s: unknown) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c,
+  );
+
+// Minimal, safe Markdown: escapes everything first, then allows ###/#### headings, bullets,
+// numbered lists and **bold**. No links, images or raw HTML.
+export function mdLite(src: string) {
+  const lines = escapeHtml(src).split(/\r?\n/);
+  const out: string[] = [];
+  let list: "ul" | "ol" | null = null;
+  const close = () => {
+    if (list) {
+      out.push(`</${list}>`);
+      list = null;
+    }
+  };
+  const inline = (t: string) => t.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  for (const raw of lines) {
+    const line = raw.trim();
+    let m: RegExpMatchArray | null;
+    if (!line) {
+      close();
+      continue;
+    }
+    if ((m = line.match(/^#{1,4}\s+(.*)$/))) {
+      close();
+      out.push(`<h4>${inline(m[1] ?? "")}</h4>`);
+      continue;
+    }
+    if ((m = line.match(/^[-*•]\s+(.*)$/))) {
+      if (list !== "ul") {
+        close();
+        out.push("<ul>");
+        list = "ul";
+      }
+      out.push(`<li>${inline(m[1] ?? "")}</li>`);
+      continue;
+    }
+    if ((m = line.match(/^\d+[.)]\s+(.*)$/))) {
+      if (list !== "ol") {
+        close();
+        out.push("<ol>");
+        list = "ol";
+      }
+      out.push(`<li>${inline(m[1] ?? "")}</li>`);
+      continue;
+    }
+    close();
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  close();
+  return out.join("");
+}
+
+// ---------- Age ----------
+export function monthsBetween(fromKey: string, toKey: string) {
+  const a = parseKey(fromKey),
+    b = parseKey(toKey);
+  let m = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+  if (b.getDate() < a.getDate()) m -= 1;
+  return m;
+}
+export function ageInMonths(
+  child: EngineChild | null | undefined,
+  onKey = todayKey(),
+): number | null {
+  if (!child) return null;
+  if (child.dob) return Math.max(0, monthsBetween(child.dob, onKey));
+  if (typeof child.ageMonths === "number" && Number.isFinite(child.ageMonths)) {
+    return child.ageMonths + Math.max(0, monthsBetween(child.ageRecorded || onKey, onKey));
+  }
+  return null;
+}
+export function ageShort(months: number | null) {
+  if (months == null) return "";
+  const y = Math.floor(months / 12),
+    m = months % 12;
+  return y < 2 ? `${months}m` : m ? `${y}y ${m}m` : `${y}y`;
+}
+export function ageLabel(months: number | null) {
+  if (months == null) return "";
+  const y = Math.floor(months / 12),
+    m = months % 12;
+  const pl = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  if (y < 2) return pl(months, "month");
+  return m ? `${pl(y, "year")} ${pl(m, "month")}` : pl(y, "year");
+}
+
+// ---------- Recommendations ----------
+const byId = (acts: Activity[]) =>
+  Object.fromEntries(acts.map((x) => [x.id, x])) as Record<string, Activity>;
+
+function goalTags(profile: EngineProfile | null | undefined) {
+  const ids = profile?.goals ?? [];
+  const tags = new Set<string>();
+  for (const g of PLAN_GOALS) if (ids.includes(g.id)) g.tags.forEach((t) => tags.add(t));
+  return tags;
+}
+
+// Preferred difficulty from age, nudged by recent "too easy / too hard" feedback.
+export function preferredDifficulty(months: number | null, journal?: Partial<Journal> | null) {
+  let base = months == null ? 2 : months < 42 ? 1 : months < 66 ? 2 : 2.5;
+  const recent = (journal?.completions ?? []).slice(-6);
+  for (const c of recent) {
+    if (c.fit === "easy") base += 0.3;
+    if (c.fit === "hard") base -= 0.3;
+  }
+  return clamp(base, 1, 3);
+}
+
+export function eligible(
+  acts: Activity[],
+  months: number | null,
+  o: { maxDuration?: number; category?: string; strictDuration?: boolean } = {},
+) {
+  return acts.filter((x) => {
+    if (!x.published) return false;
+    if (months != null && (months < x.ageMin - 3 || months > x.ageMax + 3)) return false;
+    if (o.category && x.category !== o.category) return false;
+    if (o.maxDuration) {
+      const limit = o.strictDuration ? o.maxDuration : o.maxDuration + 5;
+      if (x.duration > limit) return false;
+    }
+    return true;
+  });
+}
+
+type ScoreCtx = {
+  dateKey: string;
+  salt: string;
+  themeCategory: string | null;
+  interests: Set<string>;
+  goalTags: Set<string>;
+  lastDone: Record<string, string>;
+  lastShown: Record<string, string>;
+  lovedCategories: Record<string, number>;
+  prefDifficulty: number;
+};
+function scoreActivity(x: Activity, ctx: ScoreCtx) {
+  let s = 0;
+  if (ctx.themeCategory && x.category === ctx.themeCategory) s += 4;
+  const interestHits = x.interests.filter((i) => ctx.interests.has(i)).length;
+  s += Math.min(interestHits, 2) * 2;
+  if (x.tags.some((t) => ctx.goalTags.has(t))) s += 2;
+  const last = ctx.lastDone[x.id];
+  if (last != null) {
+    const ago = daysBetween(last, ctx.dateKey);
+    if (ago < 14) s -= 6;
+    else if (ago < 30) s -= 2;
+  }
+  const shown = ctx.lastShown[x.id];
+  if (shown != null && shown !== ctx.dateKey && daysBetween(shown, ctx.dateKey) < 7) s -= 3;
+  s -= Math.abs(x.difficulty - ctx.prefDifficulty);
+  s += Math.min(ctx.lovedCategories[x.category] || 0, 2) * 0.5;
+  s += hash(`${ctx.dateKey}|${x.id}|${ctx.salt}`) * 0.9; // deterministic variety per day
+  return s;
+}
+
+export function themeForDate(dateKey: string): DailyTheme {
+  return DAILY_THEMES[parseKey(dateKey).getDay()] ?? { category: null, label: "Today" };
+}
+
+export type Recommendation = {
+  activity: Activity;
+  alternatives: Activity[];
+  fallback: boolean;
+  theme: DailyTheme;
+  months: number | null;
+};
+
+export function recommend(
+  acts: Activity[],
+  profile: EngineProfile | null | undefined,
+  journal: Partial<Journal> | null | undefined,
+  dateKey = todayKey(),
+  opts: { maxDuration?: number; category?: string; exclude?: string[]; salt?: string } = {},
+): Recommendation {
+  const child = profile?.child ?? {};
+  const months = ageInMonths(child, dateKey);
+  const theme = themeForDate(dateKey);
+  const maxDuration = opts.maxDuration || child.duration || 10;
+  const exclude = new Set(opts.exclude ?? []);
+  const pool = eligible(acts, months, {
+    maxDuration,
+    ...(opts.category ? { category: opts.category } : {}),
+    strictDuration: !!opts.maxDuration,
+  }).filter((x) => !exclude.has(x.id));
+  if (!pool.length)
+    return { activity: FALLBACK_ACTIVITY, alternatives: [], fallback: true, theme, months };
+
+  const completions = journal?.completions ?? [];
+  const lastDone: Record<string, string> = {},
+    lovedCategories: Record<string, number> = {};
+  const actMap = byId(acts);
+  for (const c of completions) {
+    const prev = lastDone[c.activityId];
+    if (!prev || c.date > prev) lastDone[c.activityId] = c.date;
+    const a = actMap[c.activityId];
+    if (c.engagement === "loved" && a)
+      lovedCategories[a.category] = (lovedCategories[a.category] || 0) + 1;
+  }
+  const lastShown: Record<string, string> = {};
+  for (const [d, id] of Object.entries(journal?.daily ?? {})) {
+    const prev = lastShown[id];
+    if (!prev || d > prev) lastShown[id] = d;
+  }
+
+  const ctx: ScoreCtx = {
+    dateKey,
+    salt: opts.salt || "",
+    themeCategory: opts.category ? null : theme.category,
+    interests: new Set(child.interests ?? []),
+    goalTags: goalTags(profile),
+    lastDone,
+    lastShown,
+    lovedCategories,
+    prefDifficulty: preferredDifficulty(months, journal),
+  };
+  const ranked = pool.map((x) => ({ x, s: scoreActivity(x, ctx) })).sort((p, q) => q.s - p.s);
+  return {
+    activity: ranked[0]!.x,
+    alternatives: ranked.slice(1, 4).map((r) => r.x),
+    fallback: false,
+    theme,
+    months,
+  };
+}
+
+// Suggest which version to start with, based on where the child sits in the activity's age range.
+export function adaptForAge(
+  activity: Activity | null | undefined,
+  months: number | null,
+): { level: "easier" | "standard" | "harder"; note: string } {
+  if (months == null || !activity) return { level: "standard", note: "" };
+  if (months < activity.ageMin + 6)
+    return {
+      level: "easier",
+      note: "Your child is at the younger end for this one. Start with the easier version.",
+    };
+  if (months > activity.ageMax - 6)
+    return {
+      level: "harder",
+      note: "Your child may find this easy. Try the more challenging version.",
+    };
+  return { level: "standard", note: "" };
+}
+
+export function searchActivities(
+  acts: Activity[],
+  { q = "", category = "", months = null as number | null, maxDuration = 0 } = {},
+) {
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return acts.filter((x) => {
+    if (!x.published) return false;
+    if (category && x.category !== category) return false;
+    if (months != null && (months < x.ageMin - 3 || months > x.ageMax + 3)) return false;
+    if (maxDuration && x.duration > maxDuration) return false;
+    if (!terms.length) return true;
+    const hay = [
+      x.title,
+      x.objective,
+      x.why,
+      x.tags.join(" "),
+      x.interests.join(" "),
+      x.culture.join(" "),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  });
+}
+
+// ---------- Learning plans ----------
+function planCandidates(
+  acts: Activity[],
+  goal: PlanGoal,
+  profile: EngineProfile | null | undefined,
+  startKey: string,
+) {
+  const months = ageInMonths(profile?.child, startKey);
+  const pool = eligible(acts, months, {
+    maxDuration: Math.max(profile?.child?.duration || 10, 15),
+  });
+  const tagSet = new Set(goal.tags);
+  const ranked = pool
+    .map((x) => ({
+      x,
+      s:
+        x.tags.filter((t) => tagSet.has(t)).length * 2 +
+        (goal.categories.includes(x.category) ? 1 : 0),
+    }))
+    .filter((r) => r.s > 0)
+    .sort((p, q) => q.s - p.s || p.x.difficulty - q.x.difficulty || p.x.id.localeCompare(q.x.id));
+  // Prefer activities that match the goal's skills; use category-only matches only when few exist.
+  const strong = ranked.filter((r) => r.s >= 2);
+  return (strong.length >= 4 ? strong : ranked).map((r) => r.x);
+}
+
+export function buildPlan(
+  acts: Activity[],
+  goalId: string,
+  profile: EngineProfile | null | undefined,
+  length = 7,
+  startKey = todayKey(),
+): Plan {
+  const goal = PLAN_GOALS.find((g) => g.id === goalId);
+  if (!goal) throw new Error("Unknown goal: " + goalId);
+  const cands = planCandidates(acts, goal, profile, startKey);
+  const pool = cands.length ? cands : [FALLBACK_ACTIVITY];
+  // Take the best matches, then order gently from easier to harder.
+  const chosen = pool
+    .slice(0, Math.min(pool.length, length))
+    .sort((p, q) => p.difficulty - q.difficulty);
+  const days: PlanDay[] = [];
+  for (let i = 0; i < length; i++) {
+    const act = chosen[i % chosen.length]!;
+    const alt =
+      pool.find((x) => x.id !== act.id && !chosen.includes(x)) ||
+      pool.find((x) => x.id !== act.id) ||
+      null;
+    days.push({
+      day: i + 1,
+      date: addDays(startKey, i),
+      activityId: act.id,
+      altId: alt ? alt.id : null,
+      revisit: i >= chosen.length,
+      status: "pending",
+      fit: null,
+      note: "",
+      review: (i + 1) % 7 === 0,
+    });
+  }
+  return {
+    id: uid(),
+    goalId,
+    goalName: goal.name,
+    length,
+    start: startKey,
+    paused: false,
+    days,
+    reviews: {},
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function currentPlanDay(
+  plan: Plan | null | undefined,
+  dateKey = todayKey(),
+): PlanDay | null {
+  if (!plan) return null;
+  const pending = plan.days.filter((d) => d.status === "pending");
+  if (!pending.length) return null;
+  const due = pending.filter((d) => d.date <= dateKey);
+  return (due.length ? due[0] : pending[0]) ?? null;
+}
+
+// After feedback on a day, re-pick the next pending day's activity so difficulty follows the child.
+export function adjustPlan(
+  plan: Plan,
+  acts: Activity[],
+  profile: EngineProfile | null | undefined,
+  dayNumber: number,
+  fit: Fit,
+): Plan {
+  const p: Plan = JSON.parse(JSON.stringify(plan));
+  const day = p.days.find((d) => d.day === dayNumber);
+  if (!day) return p;
+  day.fit = fit;
+  const map = byId(acts);
+  const cur = map[day.activityId] ?? FALLBACK_ACTIVITY;
+  const target = clamp(cur.difficulty + (fit === "easy" ? 1 : fit === "hard" ? -1 : 0), 1, 3);
+  const next = p.days.find((d) => d.status === "pending" && d.day > dayNumber);
+  if (!next || fit === "right") return p;
+  const goal = PLAN_GOALS.find((g) => g.id === p.goalId);
+  if (!goal) return p;
+  // Use the easier or challenge version next time, and swap in a better-levelled activity if one exists.
+  next.version = fit === "easy" ? "harder" : "easier";
+  const used = new Set(p.days.filter((d) => d.day !== next.day).map((d) => d.activityId));
+  const cands = planCandidates(acts, goal, profile, next.date).filter((x) => !used.has(x.id));
+  const curNext = map[next.activityId] ?? FALLBACK_ACTIVITY;
+  const best = cands.sort(
+    (a, b) => Math.abs(a.difficulty - target) - Math.abs(b.difficulty - target),
+  )[0];
+  if (best && Math.abs(best.difficulty - target) < Math.abs(curNext.difficulty - target)) {
+    next.activityId = best.id;
+    next.adjusted = fit === "easy" ? "stepped up" : "made gentler";
+  }
+  return p;
+}
+
+// Resuming a paused plan moves remaining days to start from today, keeping finished history.
+export function resumePlan(plan: Plan, dateKey = todayKey()): Plan {
+  const p: Plan = JSON.parse(JSON.stringify(plan));
+  p.paused = false;
+  let i = 0;
+  for (const d of p.days) if (d.status === "pending") d.date = addDays(dateKey, i++);
+  return p;
+}
+
+// ---------- Habits ----------
+export function weekKeys(dateKey = todayKey()) {
+  const d = parseKey(dateKey);
+  const mondayOffset = (d.getDay() + 6) % 7;
+  const start = addDays(dateKey, -mondayOffset);
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+}
+
+export function trimLogs(
+  logs: Record<string, string[]> | null | undefined,
+  keepDays = 180,
+  dateKey = todayKey(),
+) {
+  const cutoff = addDays(dateKey, -keepDays);
+  return Object.fromEntries(Object.entries(logs ?? {}).filter(([k]) => k >= cutoff));
+}
+
+// ---------- Progress ----------
+export type NextStep =
+  { kind: "category"; category: string; text: string } | { kind: "plan" | "habits"; text: string };
+export function summarizeProgress(
+  acts: Activity[],
+  journal: Partial<Journal> | null | undefined,
+  habits: Partial<Habits> | null | undefined,
+  plan: Plan | null | undefined,
+  dateKey = todayKey(),
+) {
+  const map = byId(acts.concat([FALLBACK_ACTIVITY]));
+  const comps = journal?.completions ?? [];
+  const byCategory: Record<string, number> = Object.fromEntries(CATEGORIES.map((c) => [c.id, 0]));
+  const tagCount: Record<string, number> = {};
+  for (const c of comps) {
+    const a = map[c.activityId];
+    if (!a) continue;
+    byCategory[a.category] = (byCategory[a.category] || 0) + 1;
+    if (c.engagement === "loved") for (const t of a.tags) tagCount[t] = (tagCount[t] || 0) + 1;
+  }
+  const week = weekKeys(dateKey);
+  const thisWeek = comps.filter((c) => week.includes(c.date)).length;
+  const logs = habits?.logs ?? {};
+  const habitDaysThisWeek = week.filter((k) => (logs[k] ?? []).length > 0).length;
+  const habitCounts: Record<string, number> = {};
+  for (const k of week) for (const h of logs[k] ?? []) habitCounts[h] = (habitCounts[h] || 0) + 1;
+  const explored = Object.values(byCategory).filter((n) => n > 0).length;
+  const leastExplored: Category | undefined = CATEGORIES.slice().sort(
+    (a, b) => (byCategory[a.id] || 0) - (byCategory[b.id] || 0),
+  )[0];
+  const favorites = Object.entries(tagCount)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([t]) => t);
+  const reflections = comps
+    .filter((c) => c.reflection)
+    .slice(-5)
+    .reverse()
+    .map((c) => ({ date: c.date, text: c.reflection, title: map[c.activityId]?.title }));
+  const nextSteps: NextStep[] = [];
+  if (leastExplored)
+    nextSteps.push({
+      kind: "category",
+      category: leastExplored.id,
+      text: `Try something from ${leastExplored.name}. It's the area you've explored least so far.`,
+    });
+  if (!plan)
+    nextSteps.push({
+      kind: "plan",
+      text: "Pick a gentle 7-day plan around one goal that matters to your family.",
+    });
+  if (habitDaysThisWeek < 3)
+    nextSteps.push({
+      kind: "habits",
+      text: "Choose one habit to practise together this week. Small and steady beats perfect.",
+    });
+  return {
+    total: comps.length,
+    unique: new Set(comps.map((c) => c.activityId)).size,
+    thisWeek,
+    byCategory,
+    explored,
+    favorites,
+    reflections,
+    habitDaysThisWeek,
+    habitCounts,
+    nextSteps,
+  };
+}
+
+// ---------- Content validation (editorial checks) ----------
+const REQUIRED = [
+  "id",
+  "title",
+  "category",
+  "objective",
+  "why",
+  "materials",
+  "steps",
+  "say",
+  "learn",
+  "easier",
+  "harder",
+  "adapt",
+  "reflection",
+] as const;
+const RISK_WORDS =
+  /\b(water|knife|balloon|coin|grain|rice|dal|chana|glass|scissor|stone|bead|clay|dough|torch|climb|road|traffic|cooking|stove|fruit|glitter)/i;
+const BANNED =
+  /\b(spank|slap|smack|hit (him|her|them)|hold (your|their) breath|starve|lock (him|her|them)|shame)/i;
+const normTitle = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(the|a|an|and)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+export function validateActivity(x: Activity, categoryIds?: Set<string>) {
+  const issues: string[] = [];
+  for (const f of REQUIRED) {
+    const v = x[f] as unknown;
+    if (v == null || (Array.isArray(v) ? v.length === 0 : String(v).trim() === ""))
+      issues.push(`missing ${f}`);
+  }
+  if (categoryIds && !categoryIds.has(x.category)) issues.push(`unknown category ${x.category}`);
+  if (!(x.ageMin >= 24 && x.ageMax <= 96 && x.ageMin < x.ageMax))
+    issues.push("age range must sit within 24 to 96 months");
+  if (!(x.duration >= 1 && x.duration <= 30)) issues.push("duration must be 1 to 30 minutes");
+  if (![1, 2, 3].includes(x.difficulty)) issues.push("difficulty must be 1, 2 or 3");
+  if ((x.steps ?? []).length < 3) issues.push("needs at least 3 steps");
+  const instructional = [...(x.steps ?? []), ...(x.say ?? [])].join(" ");
+  if (BANNED.test(instructional)) issues.push("instructions contain unsafe or punitive wording");
+  const all = [x.title, ...(x.materials ?? []), ...(x.steps ?? [])].join(" ");
+  if (RISK_WORDS.test(all) && !String(x.safety || "").trim())
+    issues.push("involves a possible hazard but has no safety note");
+  return issues;
+}
+
+export function validateContent(acts: Activity[]) {
+  const categoryIds = new Set(CATEGORIES.map((c) => c.id));
+  const report: { id: string; title: string; issues: string[] }[] = [];
+  const ids = new Map<string, string>(),
+    titles = new Map<string, string>();
+  for (const x of acts) {
+    const issues = validateActivity(x, categoryIds);
+    if (ids.has(x.id)) issues.push(`duplicate id (also ${ids.get(x.id)})`);
+    ids.set(x.id, x.title);
+    const nt = normTitle(x.title || "");
+    if (titles.has(nt)) issues.push(`duplicate title (also ${titles.get(nt)})`);
+    titles.set(nt, x.id);
+    if (issues.length) report.push({ id: x.id, title: x.title, issues });
+  }
+  return report;
+}
+
+// ---------- School companion ----------
+export const ASSIGNMENT_TYPES = [
+  { id: "drawing", label: "Drawing or colouring" },
+  { id: "craft", label: "Craft" },
+  { id: "show-and-tell", label: "Show-and-tell" },
+  { id: "story", label: "Story or rhyme recitation" },
+  { id: "festival", label: "Festival or theme day" },
+  { id: "worksheet", label: "Worksheet" },
+  { id: "project", label: "Project or model" },
+  { id: "other", label: "Something else" },
+] as const;
+
+type TemplateBase = {
+  materials: string[];
+  parentPrep: string[];
+  childCan: string[];
+  parentHelp: string[];
+  explain: string;
+};
+export type AssignmentTemplate = {
+  materials: string[];
+  parentPrep: string[];
+  childCan: string[];
+  parentHelp: string[];
+  childExplanation: string;
+  checklist: ChecklistItem[];
+};
+
+export function assignmentTemplate(type: string, title = ""): AssignmentTemplate {
+  const t = title || "this activity";
+  const bases: Record<string, TemplateBase> = {
+    drawing: {
+      materials: ["Paper or the school sheet", "Crayons or colour pencils", "Pencil and eraser"],
+      parentPrep: ["Read the instructions with your child", "Set up a clear table with materials"],
+      childCan: [
+        "Choose colours",
+        "Draw and colour the main picture",
+        "Tell you about the drawing",
+      ],
+      parentHelp: ["Talk about ideas before starting", "Help write the name or label if asked"],
+      explain: `Your teacher wants to see your picture of ${t}. You get to decide how it looks!`,
+    },
+    craft: {
+      materials: [
+        "Paper or card",
+        "Glue",
+        "Safe scissors (adult handles sharp ones)",
+        "Decorations from home",
+      ],
+      parentPrep: ["Collect materials ahead of time", "Cut tricky shapes in advance if needed"],
+      childCan: ["Choose decorations", "Stick, fold and decorate", "Explain what they made"],
+      parentHelp: ["Cutting with sharp tools", "Holding parts while glue dries"],
+      explain: `We're going to make ${t} together, and you'll be the main maker.`,
+    },
+    "show-and-tell": {
+      materials: ["The object to show", "A bag to carry it safely"],
+      parentPrep: ["Help pick an object", "Practise once or twice at home"],
+      childCan: ["Choose the object", "Say 2 to 3 things about it", "Answer a question"],
+      parentHelp: ["Help remember the three points", "Be the practice audience"],
+      explain: `You'll show your class something special and tell them about it. We'll practise at home first.`,
+    },
+    story: {
+      materials: ["The story or rhyme text", "Props or pictures (optional)"],
+      parentPrep: ["Read the story aloud a few times", "Break it into small parts"],
+      childCan: ["Learn the lines a bit at a time", "Add actions", "Perform for family"],
+      parentHelp: ["Read with expression", "Give gentle prompts, not corrections"],
+      explain: `You're going to tell ${t} to your class. Actions will help you remember it.`,
+    },
+    festival: {
+      materials: ["Costume or colour-theme clothes, if requested", "Simple props from home"],
+      parentPrep: ["Check the theme, colour or dress code", "Talk about the festival or theme"],
+      childCan: ["Pick parts of the outfit or prop", "Learn one fact to share"],
+      parentHelp: ["Arrange clothing", "Help with tricky fastenings"],
+      explain: `There's a special day at school for ${t}. Let's find out about it together.`,
+    },
+    worksheet: {
+      materials: ["The worksheet", "Pencil, eraser, crayons"],
+      parentPrep: ["Read the instructions together", "Choose a calm time"],
+      childCan: ["Attempt every question", "Ask for help when stuck"],
+      parentHelp: [
+        "Explain instructions, not answers",
+        "Use real objects to explain counting or shapes",
+      ],
+      explain: `This sheet is practice for your brain. It's okay to make mistakes and try again.`,
+    },
+    project: {
+      materials: ["Cardboard, paper, glue, tape", "Recyclables from home"],
+      parentPrep: ["Break the project into small sessions", "Collect materials"],
+      childCan: [
+        "Share ideas for the design",
+        "Build and decorate the parts they can",
+        "Explain the project",
+      ],
+      parentHelp: ["Cutting, hot glue or heavy parts", "Keeping sessions short"],
+      explain: `We're going to build ${t} step by step over a few days.`,
+    },
+    other: {
+      materials: ["Check the school's note for materials"],
+      parentPrep: ["Read the note carefully", "Ask the teacher if anything is unclear"],
+      childCan: ["Do as much as they can on their own"],
+      parentHelp: ["Help only where safety or skill needs it"],
+      explain: `Your teacher has asked us to do ${t}. Let's do it together.`,
+    },
+  };
+  const b = bases[type] ?? bases["other"]!;
+  return {
+    materials: b.materials.slice(),
+    parentPrep: b.parentPrep.slice(),
+    childCan: b.childCan.slice(),
+    parentHelp: b.parentHelp.slice(),
+    childExplanation: b.explain,
+    checklist: [
+      ...b.parentPrep,
+      ...b.materials.map((m) => "Get ready: " + m),
+      "Child works on it",
+      "Pack it for school",
+    ].map((text) => ({ text, done: false })),
+  };
+}
+
+export type ExtractedAssignment = {
+  title: string;
+  subject: string;
+  type: string;
+  dueDate: string;
+  schoolExpects: string;
+  materials: string[];
+  parentPrep: string[];
+  childCan: string[];
+  parentHelp: string[];
+  childExplanation: string;
+  steps: string[];
+  ideas: string[];
+};
+// Sanitize AI-extracted assignment JSON into the known shape, with length caps.
+export function sanitizeAssignment(obj: unknown): ExtractedAssignment {
+  const s = (v: unknown, n = 300) =>
+    String(v == null ? "" : v)
+      // eslint-disable-next-line no-control-regex -- strips control characters from model output
+      .replace(/[\u0000-\u001f]/g, " ")
+      .trim()
+      .slice(0, n);
+  const arr = (v: unknown, n = 8) =>
+    (Array.isArray(v) ? v : [])
+      .map((x) => s(x, 200))
+      .filter(Boolean)
+      .slice(0, n);
+  const o = (obj && typeof obj === "object" ? obj : {}) as Record<string, unknown>;
+  const type = ASSIGNMENT_TYPES.some((t) => t.id === o["type"]) ? String(o["type"]) : "other";
+  const due = /^\d{4}-\d{2}-\d{2}$/.test(String(o["dueDate"] || "")) ? String(o["dueDate"]) : "";
+  return {
+    title: s(o["title"], 120) || "School activity",
+    subject: s(o["subject"], 60),
+    type,
+    dueDate: due,
+    schoolExpects: s(o["schoolExpects"], 600),
+    materials: arr(o["materials"], 12),
+    parentPrep: arr(o["parentPrep"]),
+    childCan: arr(o["childCan"]),
+    parentHelp: arr(o["parentHelp"]),
+    childExplanation: s(o["childExplanation"], 400),
+    steps: arr(o["steps"], 10),
+    ideas: arr(o["ideas"], 6),
+  };
+}
+
+// ---------- Practice sheets ----------
+// A sheet is described once as a list of simple drawing items, then drawn as SVG for the
+// on-screen preview and onto a canvas for the PNG picture parents save and print.
+export type SheetKind = "count" | "trace" | "pattern";
+type SheetItem =
+  | { t: "text"; x: number; y: number; size: number; fill: string; text: string }
+  | {
+      t: "circle";
+      x: number;
+      y: number;
+      r: number;
+      stroke: string;
+      width: number;
+      fill?: string;
+      dash?: number[];
+    }
+  | {
+      t: "rect";
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      rx?: number;
+      stroke: string;
+      width: number;
+      fill?: string;
+      dash?: number[];
+    }
+  | { t: "path"; d: string; stroke: string; width: number; fill?: string; dash?: number[] };
+export type SheetSpec = { w: number; h: number; items: SheetItem[] };
+
+export function practiceSpec(kind: SheetKind, seed = "x", childName = ""): SheetSpec {
+  const W = 794,
+    H = 1123; // A4 at 96dpi
+  let n = 0;
+  const rnd = () => hash(`${seed}|${kind}|${n++}`);
+  const pick = <T>(arr: T[]): T => arr[Math.floor(rnd() * arr.length)]!;
+  const shuffle = <T>(arr: T[]): T[] =>
+    arr
+      .map((v) => [rnd(), v] as const)
+      .sort((a, b) => a[0] - b[0])
+      .map((x) => x[1]);
+  const INK = "#333333";
+  const items: SheetItem[] = [];
+  const text = (x: number, y: number, size: number, fill: string, str: string) =>
+    items.push({ t: "text", x, y, size, fill, text: str });
+  const shape = (k: string, x: number, y: number, s: number) => {
+    if (k === "circle") items.push({ t: "circle", x, y, r: s, stroke: INK, width: 3 });
+    else if (k === "dot")
+      items.push({ t: "circle", x, y, r: s * 0.8, stroke: INK, width: 3, fill: INK });
+    else if (k === "square")
+      items.push({ t: "rect", x: x - s, y: y - s, w: s * 2, h: s * 2, stroke: INK, width: 3 });
+    else if (k === "triangle")
+      items.push({
+        t: "path",
+        d: `M${x} ${y - s * 1.15} L${x + s * 1.15} ${y + s} L${x - s * 1.15} ${y + s} Z`,
+        stroke: INK,
+        width: 3,
+      });
+    else if (k === "diamond")
+      items.push({
+        t: "path",
+        d: `M${x} ${y - s * 1.2} L${x + s} ${y} L${x} ${y + s * 1.2} L${x - s} ${y} Z`,
+        stroke: INK,
+        width: 3,
+      });
+    else if (k === "star") {
+      const pts = Array.from({ length: 10 }, (_, i) => {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5,
+          rr = i % 2 ? s * 0.45 : s * 1.1;
+        return `${(x + rr * Math.cos(a)).toFixed(1)} ${(y + rr * Math.sin(a)).toFixed(1)}`;
+      });
+      items.push({ t: "path", d: `M${pts.join(" L")} Z`, stroke: INK, width: 3 });
+    }
+  };
+  const SHAPES = ["circle", "square", "triangle", "diamond", "star", "dot"];
+  const title =
+    { count: "Count and write", trace: "Trace the lines", pattern: "What comes next?" }[kind] ||
+    "Practice";
+  text(60, 80, 34, "#222222", title);
+  text(
+    60,
+    120,
+    18,
+    "#555555",
+    "Name: " + (String(childName || "").slice(0, 40) || "________________"),
+  );
+
+  if (kind === "count") {
+    text(60, 160, 16, "#777777", "Count the shapes in each row. Write the number in the box.");
+    for (let row = 0; row < 5; row++) {
+      const count = 1 + Math.floor(rnd() * (row < 2 ? 5 : 9));
+      const k = pick(SHAPES),
+        y = 230 + row * 180;
+      for (let i = 0; i < count; i++) shape(k, 90 + (i % 5) * 80, y + Math.floor(i / 5) * 70, 24);
+      items.push({ t: "rect", x: 580, y: y - 40, w: 120, h: 110, rx: 12, stroke: INK, width: 3 });
+    }
+  } else if (kind === "trace") {
+    text(60, 160, 16, "#777777", "Start at the dot on the left. Go slowly along the dashes.");
+    const GENERATORS: ((y: number, a: number) => string)[] = [
+      (y, a) =>
+        `M60 ${y} ` +
+        Array.from({ length: 12 }, (_, i) => `L${110 + i * 55} ${y - (i % 2 ? 0 : a)}`).join(" "), // zigzag
+      (y, a) =>
+        `M60 ${y} ` +
+        Array.from(
+          { length: 6 },
+          (_, i) => `Q${115 + i * 110} ${y - a * 1.6} ${170 + i * 110} ${y}`,
+        ).join(" "), // hills
+      (y, a) =>
+        `M60 ${y} ` +
+        Array.from(
+          { length: 6 },
+          (_, i) =>
+            `L${115 + i * 110} ${y} L${115 + i * 110} ${y - a} L${170 + i * 110} ${y - a} L${170 + i * 110} ${y}`,
+        ).join(" "), // castle
+      (y) => `M60 ${y} L734 ${y}`, // straight
+      (y, a) =>
+        `M60 ${y} ` +
+        Array.from(
+          { length: 12 },
+          (_, i) => `Q${88 + i * 56} ${y + (i % 2 ? a : -a) * 0.9} ${116 + i * 56} ${y}`,
+        ).join(" "), // waves
+      (y, a) =>
+        Array.from({ length: 6 }, (_, i) => `M${95 + i * 112} ${y - a} L${95 + i * 112} ${y}`).join(
+          " ",
+        ), // standing lines
+      (y, a) =>
+        Array.from(
+          { length: 6 },
+          (_, i) => `M${70 + i * 112} ${y - a} L${120 + i * 112} ${y}`,
+        ).join(" "), // slopes
+      (y, a) =>
+        `M60 ${y} ` +
+        Array.from({ length: 7 }, (_, i) => `L${108 + i * 96} ${y - a} L${156 + i * 96} ${y}`).join(
+          " ",
+        ), // mountains
+      (y, a) =>
+        Array.from({ length: 6 }, (_, i) => {
+          const cx = 110 + i * 112,
+            rr = a / 2;
+          return `M${cx - rr} ${y - rr} A${rr} ${rr} 0 1 0 ${cx + rr} ${y - rr} A${rr} ${rr} 0 1 0 ${cx - rr} ${y - rr}`;
+        }).join(" "), // circles
+    ];
+    shuffle(GENERATORS)
+      .slice(0, 4)
+      .forEach((g, i) => {
+        const y = 300 + i * 210,
+          a = 40 + Math.round(rnd() * 30);
+        items.push({ t: "path", d: g(y, a), stroke: "#777777", width: 5, dash: [10, 12] });
+        // A green dot where every stroke starts.
+        for (const m of g(y, a).matchAll(/M(\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/g))
+          items.push({
+            t: "circle",
+            x: Number(m[1]),
+            y: Number(m[2]),
+            r: 7,
+            stroke: "#2b8a5a",
+            width: 2,
+            fill: "#2b8a5a",
+          });
+      });
+  } else {
+    text(60, 160, 16, "#777777", "Look at each row. Draw the shape that comes next in the box.");
+    const PATTERNS = ["AB", "AAB", "ABB", "ABC", "AABB", "ABAC", "ABCC", "AABC", "ABBC"];
+    shuffle(PATTERNS)
+      .slice(0, 5)
+      .forEach((pat, row) => {
+        const set = shuffle(SHAPES).slice(0, 3),
+          y = 240 + row * 180;
+        for (let i = 0; i < 7; i++)
+          shape(set["ABC".indexOf(pat[i % pat.length]!)]!, 90 + i * 85, y, 26);
+        items.push({
+          t: "rect",
+          x: 90 + 7 * 85 - 38,
+          y: y - 40,
+          w: 80,
+          h: 80,
+          rx: 10,
+          stroke: INK,
+          width: 3,
+          dash: [8, 6],
+        });
+      });
+  }
+  text(60, H - 40, 14, "#888888", "Optional practice. Stop while it's still fun.");
+  return { w: W, h: H, items };
+}
+
+export function practiceSvg(spec: SheetSpec) {
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${spec.w} ${spec.h}" width="${spec.w}" height="${spec.h}" font-family="Arial, sans-serif">`,
+    `<rect width="${spec.w}" height="${spec.h}" fill="#ffffff"/>`,
+  ];
+  const st = (it: Exclude<SheetItem, { t: "text" }>) =>
+    `fill="${it.fill || "none"}" stroke="${it.stroke}" stroke-width="${it.width}"${it.dash ? ` stroke-dasharray="${it.dash.join(" ")}" stroke-linecap="round"` : ""}`;
+  for (const it of spec.items) {
+    if (it.t === "text")
+      out.push(
+        `<text x="${it.x}" y="${it.y}" font-size="${it.size}" fill="${it.fill}">${escapeHtml(it.text)}</text>`,
+      );
+    else if (it.t === "circle")
+      out.push(`<circle cx="${it.x}" cy="${it.y}" r="${it.r}" ${st(it)}/>`);
+    else if (it.t === "rect")
+      out.push(
+        `<rect x="${it.x}" y="${it.y}" width="${it.w}" height="${it.h}"${it.rx ? ` rx="${it.rx}"` : ""} ${st(it)}/>`,
+      );
+    else out.push(`<path d="${it.d}" ${st(it)}/>`);
+  }
+  out.push("</svg>");
+  return out.join("");
+}
+
+// Draws a sheet onto a 2D canvas context (used to make the PNG). Path2D understands SVG path data.
+export function drawPractice(
+  ctx: CanvasRenderingContext2D,
+  spec: SheetSpec,
+  scaleX = 1,
+  scaleY = scaleX,
+) {
+  ctx.save();
+  ctx.scale(scaleX, scaleY);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, spec.w, spec.h);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const it of spec.items) {
+    if (it.t === "text") {
+      ctx.fillStyle = it.fill;
+      ctx.font = `${it.size}px Arial, sans-serif`;
+      ctx.fillText(it.text, it.x, it.y);
+      continue;
+    }
+    ctx.setLineDash(it.dash ?? []);
+    ctx.lineWidth = it.width;
+    ctx.strokeStyle = it.stroke;
+    let p: Path2D;
+    if (it.t === "circle") {
+      p = new Path2D();
+      p.arc(it.x, it.y, it.r, 0, Math.PI * 2);
+    } else if (it.t === "rect") {
+      p = new Path2D();
+      if (it.rx && typeof p.roundRect === "function") p.roundRect(it.x, it.y, it.w, it.h, it.rx);
+      else p.rect(it.x, it.y, it.w, it.h);
+    } else p = new Path2D(it.d);
+    if (it.fill) {
+      ctx.fillStyle = it.fill;
+      ctx.fill(p);
+    }
+    ctx.stroke(p);
+  }
+  ctx.restore();
+}
+
+export const practiceSheet = (kind: SheetKind, seed: string, childName: string) =>
+  practiceSvg(practiceSpec(kind, seed, childName));
+
+// A4 at 300 dpi, the size printers and photo apps expect for a full page.
+export const A4_PRINT = { width: 2480, height: 3508, dpi: 300 } as const;
+
+let CRC_TABLE: number[] | null = null;
+function crc32(buf: Uint8Array) {
+  if (!CRC_TABLE)
+    CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      return c >>> 0;
+    });
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// Adds a pHYs chunk to PNG bytes so the image declares its print resolution (and so prints at A4).
+export function pngWithDpi(bytes: ArrayBuffer | Uint8Array, dpi: number) {
+  const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (src.length < 33 || sig.some((b, i) => src[i] !== b)) throw new Error("not a PNG");
+  const ppm = Math.round(dpi / 0.0254);
+  const chunk = new Uint8Array(21);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9);
+  chunk.set([112, 72, 89, 115], 4); // "pHYs"
+  dv.setUint32(8, ppm);
+  dv.setUint32(12, ppm);
+  chunk[16] = 1; // pixels per metre, unit = metre
+  dv.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const ihdrEnd = 8 + 25; // signature + IHDR (length, type, 13 data bytes, crc)
+  const out = new Uint8Array(src.length + chunk.length);
+  out.set(src.subarray(0, ihdrEnd), 0);
+  out.set(chunk, ihdrEnd);
+  out.set(src.subarray(ihdrEnd), ihdrEnd + chunk.length);
+  return out;
+}
+
+// ---------- Feedback ----------
+export const FEEDBACK_PARTS = [
+  { id: "today", name: "Today's activity" },
+  { id: "explore", name: "Explore library" },
+  { id: "coach", name: "Child Coach" },
+  { id: "school", name: "School Companion" },
+  { id: "habits", name: "Habits & Yoga" },
+  { id: "plans", name: "Learning Plans" },
+  { id: "growth", name: "Growth Journey" },
+  { id: "resources", name: "Parent Resources" },
+] as const;
+
+export type FeedbackEntry = {
+  overall: number | null;
+  parts: Record<string, number>;
+  comment: string;
+  at: string;
+};
+
+// Cleans a feedback entry to the known shape: ratings 1 to 5, parts from the list, short comment.
+export function sanitizeFeedback(f: unknown): FeedbackEntry {
+  const o = (f && typeof f === "object" ? f : {}) as Record<string, unknown>;
+  const star = (v: unknown) =>
+    typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5 ? v : null;
+  const parts: Record<string, number> = {};
+  const rawParts = (o["parts"] && typeof o["parts"] === "object" ? o["parts"] : {}) as Record<
+    string,
+    unknown
+  >;
+  for (const p of FEEDBACK_PARTS) {
+    const v = star(rawParts[p.id]);
+    if (v) parts[p.id] = v;
+  }
+  return {
+    overall: star(o["overall"]),
+    parts,
+    comment: String(o["comment"] || "")
+      // eslint-disable-next-line no-control-regex -- strips control characters from comments
+      .replace(/[\u0000-\u0008\u000b-\u001f]/g, " ")
+      .trim()
+      .slice(0, 1000),
+    at: typeof o["at"] === "string" ? o["at"].slice(0, 40) : "",
+  };
+}
+
+// Summary for the app owner: averages, how many rated each part, and every response newest first.
+// `from` is the sender's account id, resolved to a name only when shown.
+export function summarizeFeedback(entries: unknown[]) {
+  const list = (entries ?? [])
+    .map((e) => ({
+      ...sanitizeFeedback(e),
+      from: e && typeof (e as { id?: unknown }).id === "string" ? (e as { id: string }).id : null,
+    }))
+    .filter((f): f is FeedbackEntry & { overall: number; from: string | null } => !!f.overall);
+  const avg = (xs: number[]) =>
+    xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : null;
+  const parts = FEEDBACK_PARTS.map((p) => {
+    const xs = list.map((f) => f.parts[p.id]).filter((v): v is number => !!v);
+    return { ...p, avg: avg(xs), count: xs.length };
+  });
+  const dist = [5, 4, 3, 2, 1].map((n) => ({
+    stars: n,
+    count: list.filter((f) => f.overall === n).length,
+  }));
+  const responses = list.slice().sort((a, b) => b.at.localeCompare(a.at));
+  const comments = responses
+    .filter((f) => f.comment)
+    .map((f) => ({ overall: f.overall, comment: f.comment, at: f.at, from: f.from }));
+  return {
+    count: list.length,
+    overall: avg(list.map((f) => f.overall)),
+    dist,
+    parts,
+    comments,
+    responses,
+  };
+}
+
+// Spreadsheet (CSV) of every response for the owner. `people` maps sender id -> {name, email}.
+// Starts with a byte-order mark so Excel reads Hindi and other scripts correctly, and guards
+// cells that start with = + - @ so a comment can never run as a spreadsheet formula.
+export function feedbackCsv(
+  entries: unknown[],
+  people: Record<string, { name?: string; email?: string }> = {},
+) {
+  const cell = (v: unknown) => {
+    let s = v == null ? "" : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const responses = summarizeFeedback(entries).responses;
+  const who = (f: { from: string | null }) => (f.from && people[f.from]) || {};
+  const withEmail = responses.some((f) => who(f).email);
+  const head = [
+    "Sent on",
+    "Name",
+    ...(withEmail ? ["Email"] : []),
+    "Overall (1-5)",
+    ...FEEDBACK_PARTS.map((p) => p.name),
+    "Comment",
+  ];
+  const rows = responses.map((f) => [
+    f.at ? f.at.slice(0, 10) : "",
+    who(f).name || "Name not shared",
+    ...(withEmail ? [who(f).email || ""] : []),
+    f.overall,
+    ...FEEDBACK_PARTS.map((p) => f.parts[p.id] || ""),
+    f.comment,
+  ]);
+  return "﻿" + [head, ...rows].map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+}
+
+// Plain-text version a parent can paste into a message.
+export function feedbackText(f: unknown) {
+  const x = sanitizeFeedback(f),
+    stars = (n: number) => "★".repeat(n) + "☆".repeat(5 - n);
+  const lines = [
+    `${CONFIG.productName} feedback`,
+    `Overall: ${x.overall ? stars(x.overall) + ` (${x.overall}/5)` : "not rated"}`,
+  ];
+  for (const p of FEEDBACK_PARTS) {
+    const v = x.parts[p.id];
+    if (v) lines.push(`${p.name}: ${stars(v)}`);
+  }
+  if (x.comment) lines.push("", x.comment);
+  return lines.join("\n");
+}
+
+export { ACTIVITIES };
