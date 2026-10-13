@@ -11,13 +11,16 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
+import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthenticatedAppRouteRouteImport } from './routes/_authenticated/_app/route'
+import { Route as AuthenticatedOnboardingRouteImport } from './routes/_authenticated/onboarding'
 import { Route as AuthenticatedAppCoachRouteImport } from './routes/_authenticated/_app/coach'
 import { Route as AuthenticatedAppExploreRouteImport } from './routes/_authenticated/_app/explore'
 import { Route as AuthenticatedAppFeedbackRouteImport } from './routes/_authenticated/_app/feedback'
 import { Route as AuthenticatedAppHabitsRouteImport } from './routes/_authenticated/_app/habits'
 import { Route as AuthenticatedAppJourneyRouteImport } from './routes/_authenticated/_app/journey'
 import { Route as AuthenticatedAppPlansRouteImport } from './routes/_authenticated/_app/plans'
+import { Route as AuthenticatedAppProfileRouteImport } from './routes/_authenticated/_app/profile'
 import { Route as AuthenticatedAppResourcesRouteImport } from './routes/_authenticated/_app/resources'
 import { Route as AuthenticatedAppSchoolRouteImport } from './routes/_authenticated/_app/school'
 import { Route as AuthenticatedAppTodayRouteImport } from './routes/_authenticated/_app/today'
@@ -31,8 +34,18 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthRoute = AuthRouteImport.update({
+  id: '/auth',
+  path: '/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedAppRouteRoute = AuthenticatedAppRouteRouteImport.update({
   id: '/_app',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedOnboardingRoute = AuthenticatedOnboardingRouteImport.update({
+  id: '/onboarding',
+  path: '/onboarding',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedAppCoachRoute = AuthenticatedAppCoachRouteImport.update({
@@ -66,6 +79,11 @@ const AuthenticatedAppPlansRoute = AuthenticatedAppPlansRouteImport.update({
   path: '/plans',
   getParentRoute: () => AuthenticatedAppRouteRoute,
 } as any)
+const AuthenticatedAppProfileRoute = AuthenticatedAppProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
+  getParentRoute: () => AuthenticatedAppRouteRoute,
+} as any)
 const AuthenticatedAppResourcesRoute =
   AuthenticatedAppResourcesRouteImport.update({
     id: '/resources',
@@ -85,24 +103,30 @@ const AuthenticatedAppTodayRoute = AuthenticatedAppTodayRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/auth': typeof AuthRoute
+  '/onboarding': typeof AuthenticatedOnboardingRoute
   '/coach': typeof AuthenticatedAppCoachRoute
   '/explore': typeof AuthenticatedAppExploreRoute
   '/feedback': typeof AuthenticatedAppFeedbackRoute
   '/habits': typeof AuthenticatedAppHabitsRoute
   '/journey': typeof AuthenticatedAppJourneyRoute
   '/plans': typeof AuthenticatedAppPlansRoute
+  '/profile': typeof AuthenticatedAppProfileRoute
   '/resources': typeof AuthenticatedAppResourcesRoute
   '/school': typeof AuthenticatedAppSchoolRoute
   '/today': typeof AuthenticatedAppTodayRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/auth': typeof AuthRoute
+  '/onboarding': typeof AuthenticatedOnboardingRoute
   '/coach': typeof AuthenticatedAppCoachRoute
   '/explore': typeof AuthenticatedAppExploreRoute
   '/feedback': typeof AuthenticatedAppFeedbackRoute
   '/habits': typeof AuthenticatedAppHabitsRoute
   '/journey': typeof AuthenticatedAppJourneyRoute
   '/plans': typeof AuthenticatedAppPlansRoute
+  '/profile': typeof AuthenticatedAppProfileRoute
   '/resources': typeof AuthenticatedAppResourcesRoute
   '/school': typeof AuthenticatedAppSchoolRoute
   '/today': typeof AuthenticatedAppTodayRoute
@@ -111,13 +135,16 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
+  '/auth': typeof AuthRoute
   '/_authenticated/_app': typeof AuthenticatedAppRouteRouteWithChildren
+  '/_authenticated/onboarding': typeof AuthenticatedOnboardingRoute
   '/_authenticated/_app/coach': typeof AuthenticatedAppCoachRoute
   '/_authenticated/_app/explore': typeof AuthenticatedAppExploreRoute
   '/_authenticated/_app/feedback': typeof AuthenticatedAppFeedbackRoute
   '/_authenticated/_app/habits': typeof AuthenticatedAppHabitsRoute
   '/_authenticated/_app/journey': typeof AuthenticatedAppJourneyRoute
   '/_authenticated/_app/plans': typeof AuthenticatedAppPlansRoute
+  '/_authenticated/_app/profile': typeof AuthenticatedAppProfileRoute
   '/_authenticated/_app/resources': typeof AuthenticatedAppResourcesRoute
   '/_authenticated/_app/school': typeof AuthenticatedAppSchoolRoute
   '/_authenticated/_app/today': typeof AuthenticatedAppTodayRoute
@@ -126,24 +153,30 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/auth'
+    | '/onboarding'
     | '/coach'
     | '/explore'
     | '/feedback'
     | '/habits'
     | '/journey'
     | '/plans'
+    | '/profile'
     | '/resources'
     | '/school'
     | '/today'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/auth'
+    | '/onboarding'
     | '/coach'
     | '/explore'
     | '/feedback'
     | '/habits'
     | '/journey'
     | '/plans'
+    | '/profile'
     | '/resources'
     | '/school'
     | '/today'
@@ -151,13 +184,16 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/_authenticated'
+    | '/auth'
     | '/_authenticated/_app'
+    | '/_authenticated/onboarding'
     | '/_authenticated/_app/coach'
     | '/_authenticated/_app/explore'
     | '/_authenticated/_app/feedback'
     | '/_authenticated/_app/habits'
     | '/_authenticated/_app/journey'
     | '/_authenticated/_app/plans'
+    | '/_authenticated/_app/profile'
     | '/_authenticated/_app/resources'
     | '/_authenticated/_app/school'
     | '/_authenticated/_app/today'
@@ -166,6 +202,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
+  AuthRoute: typeof AuthRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -184,11 +221,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/auth': {
+      id: '/auth'
+      path: '/auth'
+      fullPath: '/auth'
+      preLoaderRoute: typeof AuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/_app': {
       id: '/_authenticated/_app'
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthenticatedAppRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/onboarding': {
+      id: '/_authenticated/onboarding'
+      path: '/onboarding'
+      fullPath: '/onboarding'
+      preLoaderRoute: typeof AuthenticatedOnboardingRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/_app/coach': {
@@ -233,6 +284,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppPlansRouteImport
       parentRoute: typeof AuthenticatedAppRouteRoute
     }
+    '/_authenticated/_app/profile': {
+      id: '/_authenticated/_app/profile'
+      path: '/profile'
+      fullPath: '/profile'
+      preLoaderRoute: typeof AuthenticatedAppProfileRouteImport
+      parentRoute: typeof AuthenticatedAppRouteRoute
+    }
     '/_authenticated/_app/resources': {
       id: '/_authenticated/_app/resources'
       path: '/resources'
@@ -264,6 +322,7 @@ interface AuthenticatedAppRouteRouteChildren {
   AuthenticatedAppHabitsRoute: typeof AuthenticatedAppHabitsRoute
   AuthenticatedAppJourneyRoute: typeof AuthenticatedAppJourneyRoute
   AuthenticatedAppPlansRoute: typeof AuthenticatedAppPlansRoute
+  AuthenticatedAppProfileRoute: typeof AuthenticatedAppProfileRoute
   AuthenticatedAppResourcesRoute: typeof AuthenticatedAppResourcesRoute
   AuthenticatedAppSchoolRoute: typeof AuthenticatedAppSchoolRoute
   AuthenticatedAppTodayRoute: typeof AuthenticatedAppTodayRoute
@@ -276,6 +335,7 @@ const AuthenticatedAppRouteRouteChildren: AuthenticatedAppRouteRouteChildren = {
   AuthenticatedAppHabitsRoute: AuthenticatedAppHabitsRoute,
   AuthenticatedAppJourneyRoute: AuthenticatedAppJourneyRoute,
   AuthenticatedAppPlansRoute: AuthenticatedAppPlansRoute,
+  AuthenticatedAppProfileRoute: AuthenticatedAppProfileRoute,
   AuthenticatedAppResourcesRoute: AuthenticatedAppResourcesRoute,
   AuthenticatedAppSchoolRoute: AuthenticatedAppSchoolRoute,
   AuthenticatedAppTodayRoute: AuthenticatedAppTodayRoute,
@@ -288,10 +348,12 @@ const AuthenticatedAppRouteRouteWithChildren =
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAppRouteRoute: typeof AuthenticatedAppRouteRouteWithChildren
+  AuthenticatedOnboardingRoute: typeof AuthenticatedOnboardingRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAppRouteRoute: AuthenticatedAppRouteRouteWithChildren,
+  AuthenticatedOnboardingRoute: AuthenticatedOnboardingRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
@@ -300,6 +362,7 @@ const AuthenticatedRouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
+  AuthRoute: AuthRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
