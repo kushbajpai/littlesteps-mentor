@@ -48,9 +48,9 @@ function Onboarding() {
   function next() {
     if (step === 0) {
       const err = draftError(draft);
-      if (err) return toast.error(err);
+      if (err) { toast.error(err); return; }
     }
-    if (step === STEPS.length - 1) return finish();
+    if (step === STEPS.length - 1) { void finish(); return; }
     setStep(step + 1);
   }
 
@@ -81,7 +81,7 @@ function Onboarding() {
     );
   }
 
-  const { title, Comp } = STEPS[step];
+  const { title, Comp } = STEPS[step]!;
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col px-5 py-6">
       <div className="mb-6 flex items-center gap-3">

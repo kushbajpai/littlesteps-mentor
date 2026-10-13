@@ -39,7 +39,7 @@ function Profile() {
 
   async function save() {
     const err = draftError(draft);
-    if (err) return toast.error(err);
+    if (err) { toast.error(err); return; }
     setSaving(true);
     try {
       const updated = await updateChild(child!.id, draftToInput(draft));

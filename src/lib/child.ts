@@ -37,7 +37,7 @@ export const DEFAULT_REMINDERS: Reminders = { school: true, weekly: true, habits
 
 /* ---------- Age helpers ---------- */
 function parseDate(s: string) {
-  const [y, m, d] = s.split("-").map(Number);
+  const [y = 0, m = 1, d = 1] = s.split("-").map(Number);
   return new Date(y, m - 1, d);
 }
 export function todayISO(now = new Date()) {
