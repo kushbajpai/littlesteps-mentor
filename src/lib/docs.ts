@@ -1,6 +1,6 @@
 // Each parent's app data, stored as one JSON document per area in `user_docs` (RLS: own rows only).
 // Same document shapes as the tested claude.ai version, so its logic carries over unchanged.
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -67,6 +67,22 @@ export const docQuery = <K extends DocKey>(key: K) =>
     },
     staleTime: Infinity,
   });
+
+// Loads all of a parent's documents in one request (when the app opens), so moving between
+// sections never waits on the network.
+export async function prefetchAllDocs(qc: QueryClient) {
+  if (DOC_KEYS.every((k) => qc.getQueryData(["doc", k]) !== undefined)) return;
+  const { data, error } = await supabase.from("user_docs").select("key, data");
+  if (error) return; // each page falls back to loading its own document
+  const byKey = new Map((data ?? []).map((r) => [r.key, r.data]));
+  for (const key of DOC_KEYS) {
+    if (qc.getQueryData(["doc", key]) !== undefined) continue;
+    qc.setQueryData(["doc", key], {
+      ...defaultDoc(key),
+      ...((byKey.get(key) as object | null) ?? {}),
+    });
+  }
+}
 
 // One write at a time per document, in the order changes were made.
 const writeChains = new Map<DocKey, Promise<unknown>>();

@@ -53,7 +53,7 @@ const toEntry = (r: Row) => ({
 
 const meQuery = {
   queryKey: ["me"],
-  queryFn: async () => (await supabase.auth.getUser()).data.user,
+  queryFn: async () => (await supabase.auth.getSession()).data.session?.user ?? null,
   staleTime: Infinity,
 };
 

@@ -15,11 +15,15 @@ import { BrandMark } from "@/components/brand";
 import { PRIMARY_NAV, MORE_NAV } from "@/components/app-nav";
 import { ageInMonths, ageShort, childQuery } from "@/lib/child";
 import { ActivitySheetProvider } from "@/components/ls/activity";
+import { prefetchAllDocs } from "@/lib/docs";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/_app")({
   beforeLoad: async ({ context }) => {
-    const child = await context.queryClient.ensureQueryData(childQuery);
+    const [child] = await Promise.all([
+      context.queryClient.ensureQueryData(childQuery),
+      prefetchAllDocs(context.queryClient),
+    ]);
     if (!child) throw redirect({ to: "/onboarding" });
   },
   component: AppShell,
