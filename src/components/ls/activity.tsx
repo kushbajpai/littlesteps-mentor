@@ -7,6 +7,7 @@ import {
   BookmarkCheck,
   Check,
   Clock,
+  Info,
   Languages,
   Play,
   Sprout,
@@ -25,7 +26,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { activityById, type Activity } from "@/content";
-import { adaptForAge, todayKey } from "@/lib/engine";
+import { adaptForAge, playGuide, todayKey } from "@/lib/engine";
 import { translatePhrases } from "@/lib/ai.functions";
 import { useDoc } from "@/lib/docs";
 import { useFamily, useRecordCompletion, type CompletionInput } from "@/lib/family";
@@ -374,63 +375,13 @@ function SheetBody({
   if (!a) return null;
 
   if (state.mode === "focus") {
-    const i = state.step,
-      last = i >= a.steps.length - 1;
     return (
-      <div className="flex flex-col gap-4" data-testid="focus-mode">
-        <SheetHeader className="p-0 text-left">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Step {i + 1} of {a.steps.length}
-          </p>
-          <SheetTitle className="font-display text-2xl">{a.title}</SheetTitle>
-          <SheetDescription className="sr-only">Step-by-step mode</SheetDescription>
-        </SheetHeader>
-        <div className="flex gap-1.5">
-          {a.steps.map((_, k) => (
-            <span
-              key={k}
-              className={`h-1.5 flex-1 rounded-full ${k <= i ? "bg-primary" : "bg-border"}`}
-            />
-          ))}
-        </div>
-        <p className="text-xl leading-relaxed">{a.steps[i]}</p>
-        <div className="flex flex-col gap-2">
-          {a.say.slice(0, 2).map((s) => (
-            <q
-              key={s}
-              className="block rounded-[4px_16px_16px_16px] bg-lavender px-4 py-2.5 text-lavender-ink [quotes:none]"
-            >
-              {s}
-            </q>
-          ))}
-        </div>
-        {a.safety && i === 0 && (
-          <Notice kind="safety" title="Safety">
-            {a.safety}
-          </Notice>
-        )}
-        <div className="flex justify-between gap-2">
-          <Button
-            variant="outline"
-            disabled={i === 0}
-            onClick={() => setState({ ...state, step: i - 1 })}
-          >
-            <ArrowLeft aria-hidden />
-            Back
-          </Button>
-          {last ? (
-            <Button onClick={() => setState({ ...state, mode: "complete" })}>
-              <Check aria-hidden />
-              We did it
-            </Button>
-          ) : (
-            <Button onClick={() => setState({ ...state, step: i + 1 })}>
-              Next
-              <ArrowRight aria-hidden />
-            </Button>
-          )}
-        </div>
-      </div>
+      <PlayGuideView
+        a={a}
+        step={state.step}
+        onStep={(step) => setState({ ...state, step })}
+        onDone={() => setState({ ...state, mode: "complete" })}
+      />
     );
   }
 
@@ -478,6 +429,215 @@ function SheetBody({
           <SaveToggle id={a.id} />
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------- Play guide (Start) ----------
+function Say({ text, label = "Say" }: { text: string; label?: string }) {
+  if (!text) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        {label}
+      </span>
+      <q className="block rounded-[4px_18px_18px_18px] bg-lavender px-4 py-3 text-lg font-semibold leading-snug text-lavender-ink [quotes:none]">
+        {text}
+      </q>
+    </div>
+  );
+}
+
+// Get ready -> Start like this -> each step (do, say, watch for, help) -> Finish.
+function PlayGuideView({
+  a,
+  step,
+  onStep,
+  onDone,
+}: {
+  a: Activity;
+  step: number;
+  onStep: (n: number) => void;
+  onDone: () => void;
+}) {
+  const { child, months } = useFamily();
+  const g = playGuide(a, child.nickname);
+  const n = g.steps.length,
+    total = n + 3,
+    i = Math.min(Math.max(step, 0), total - 1);
+  const [got, setGot] = useState<number[]>([]);
+  const [help, setHelp] = useState<"easier" | "harder" | "stuck" | null>(null);
+  const go = (k: number) => {
+    setHelp(null);
+    onStep(k);
+  };
+  const label =
+    i === 0
+      ? "Get ready"
+      : i === 1
+        ? "Start like this"
+        : i <= n + 1
+          ? `Step ${i - 1} of ${n}`
+          : "Finish";
+
+  let content: ReactNode;
+  if (i === 0) {
+    const adapt = adaptForAge(a, months);
+    const needs = a.materials.filter((m) => !/^none$/i.test(m));
+    content = (
+      <>
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Clock className="h-4 w-4" aria-hidden />
+          About {a.duration} minutes
+        </p>
+        {needs.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              You'll need
+            </span>
+            {needs.map((m, k) => {
+              const on = got.includes(k);
+              return (
+                <button
+                  key={k}
+                  aria-pressed={on}
+                  data-testid="guide-item"
+                  onClick={() => setGot(on ? got.filter((x) => x !== k) : [...got, k])}
+                  className={`flex min-h-11 items-center gap-2.5 rounded-xl border px-3 py-2 text-left ${on ? "border-transparent bg-mint text-mint-ink" : "bg-card"}`}
+                >
+                  <span
+                    className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border-[1.5px] ${on ? "border-current" : "border-border"}`}
+                  >
+                    {on && <Check className="h-3.5 w-3.5" aria-hidden />}
+                  </span>
+                  <span className={on ? "line-through opacity-80" : ""}>{m}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Set up
+          </span>
+          <p className="text-lg leading-relaxed">{g.setup}</p>
+        </div>
+        {adapt.note && <Notice kind="calm">{adapt.note}</Notice>}
+        {a.safety && (
+          <Notice kind="safety" title="Safety">
+            {a.safety}
+          </Notice>
+        )}
+      </>
+    );
+  } else if (i === 1) {
+    content = (
+      <>
+        <p className="text-lg leading-relaxed">
+          Get down to your child's eye level, smile and say:
+        </p>
+        <Say text={g.invite} />
+        <p className="text-sm text-muted-foreground">
+          If they say no, that's okay. Try again later, or start playing yourself. Children often
+          join in when they see you having fun.
+        </p>
+      </>
+    );
+  } else if (i <= n + 1) {
+    const st = g.steps[i - 2]!;
+    const HELP = [
+      ["easier", "Too hard?"],
+      ["harder", "Too easy?"],
+      ["stuck", "Losing interest?"],
+    ] as const;
+    content = (
+      <>
+        <p className="text-lg leading-relaxed">{st.do}</p>
+        <Say text={st.say} />
+        {st.tip && (
+          <p
+            className="flex items-start gap-2 text-sm text-muted-foreground"
+            data-testid="guide-tip"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+            {st.tip}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {HELP.map(([k, l]) => (
+            <button
+              key={k}
+              className="chip"
+              aria-pressed={help === k}
+              onClick={() => setHelp(help === k ? null : k)}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+        {help && (
+          <p className="rounded-xl bg-secondary p-3" data-testid="guide-help">
+            {help === "easier" ? a.easier : help === "harder" ? a.harder : g.stuck}
+          </p>
+        )}
+      </>
+    );
+  } else {
+    content = (
+      <>
+        <p className="text-lg leading-relaxed">
+          End while it's still fun. Look at your child and say:
+        </p>
+        <Say text={g.wrap} />
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Ask them
+          </span>
+          <p>{a.reflection}</p>
+        </div>
+        {a.followUp && <p className="text-sm text-muted-foreground">Next time: {a.followUp}</p>}
+      </>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="focus-mode">
+      <SheetHeader className="p-0 text-left">
+        <p
+          className="text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+          data-testid="guide-label"
+        >
+          {label}
+        </p>
+        <SheetTitle className="font-display text-2xl">{a.title}</SheetTitle>
+        <SheetDescription className="sr-only">Step-by-step play guide</SheetDescription>
+      </SheetHeader>
+      <div className="flex gap-1.5" aria-hidden>
+        {Array.from({ length: total }, (_, k) => (
+          <span
+            key={k}
+            className={`h-1.5 flex-1 rounded-full ${k <= i ? "bg-primary" : "bg-border"}`}
+          />
+        ))}
+      </div>
+      <div className="flex flex-col gap-3.5">{content}</div>
+      <div className="flex justify-between gap-2">
+        <Button variant="outline" disabled={i === 0} onClick={() => go(i - 1)}>
+          <ArrowLeft aria-hidden />
+          Back
+        </Button>
+        {i === total - 1 ? (
+          <Button onClick={onDone}>
+            <Check aria-hidden />
+            We did it
+          </Button>
+        ) : (
+          <Button onClick={() => go(i + 1)} data-testid="guide-next">
+            {i === 0 ? "I'm ready" : i === 1 ? "Let's play" : "Next"}
+            <ArrowRight aria-hidden />
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

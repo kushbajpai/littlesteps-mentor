@@ -25,6 +25,10 @@ import {
   daysBetween,
   formatDate,
   practiceSheet,
+  practiceLevelFor,
+  PRACTICE_LEVELS,
+  PRACTICE_THEMES,
+  ageLabel,
   todayKey,
   uid,
   type Assignment,
@@ -519,16 +523,22 @@ function Detail({ item: x, onBack }: { item: Assignment | undefined; onBack: () 
   );
 }
 
+// Sheets follow the child's age and interests; the parent can pick a different level.
 function PracticeSheets() {
-  const { child } = useFamily();
+  const { child, months } = useFamily();
   const [sheet, setSheet] = useState<{ kind: SheetKind; seed: string } | null>(null);
+  const [level, setLevel] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const auto = practiceLevelFor(months);
+  const cur = level ?? auto;
+  const opts = { months, interests: child.interests, level: cur };
+  const themed = child.interests.filter((x) => PRACTICE_THEMES.includes(x) && x !== "numbers");
   const make = (kind: SheetKind) => setSheet({ kind, seed: uid() });
   async function save() {
     if (!sheet) return;
     setSaving(true);
     try {
-      const png = await practicePng(sheet.kind, sheet.seed, child.nickname);
+      const png = await practicePng(sheet.kind, sheet.seed, child.nickname, opts);
       const name = { count: "counting", trace: "tracing", pattern: "patterns" }[sheet.kind];
       const r = await saveFile(png, `littlesteps-${name}-sheet.png`);
       if (r !== "cancelled")
@@ -540,11 +550,42 @@ function PracticeSheets() {
     }
   }
   return (
-    <Card>
-      <h3 className="text-xl">Optional practice sheets</h3>
-      <p className="text-sm text-muted-foreground">
-        Simple printable A4 pages. Short and playful works best; stop while it's still fun.
+    <Card className="flex flex-col gap-3">
+      <div>
+        <h3 className="text-xl">Optional practice sheets</h3>
+        <p className="text-sm text-muted-foreground">
+          Simple printable A4 pages. Short and playful works best; stop while it's still fun.
+        </p>
+      </div>
+      <p className="text-sm">
+        Made for {child.nickname}: {ageLabel(months)}.
+        {themed.length
+          ? ` Pictures follow what ${child.nickname} likes: ${themed.join(", ")}.`
+          : " Add interests in Profile to get themed pictures."}
       </p>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Level
+        </span>
+        <div className="flex flex-wrap gap-2">
+          {PRACTICE_LEVELS.map((l) => (
+            <button
+              key={l.id}
+              className="chip"
+              aria-pressed={cur === l.id}
+              data-testid={`sheet-level-${l.id}`}
+              onClick={() => {
+                setLevel(l.id);
+                if (sheet) make(sheet.kind);
+              }}
+            >
+              {l.name}
+              {l.id === auto ? " (for age)" : ""}
+            </button>
+          ))}
+        </div>
+        <p className="text-sm text-muted-foreground">{PRACTICE_LEVELS[cur - 1]!.hint}</p>
+      </div>
       <div className="flex flex-wrap gap-2">
         {(
           [
@@ -564,7 +605,7 @@ function PracticeSheets() {
             className="max-w-[260px] overflow-hidden rounded-xl border bg-white"
             data-testid="sheet-preview"
             dangerouslySetInnerHTML={{
-              __html: practiceSheet(sheet.kind, sheet.seed, child.nickname).replace(
+              __html: practiceSheet(sheet.kind, sheet.seed, child.nickname, opts).replace(
                 "<svg ",
                 '<svg style="display:block;width:100%;height:auto" ',
               ),

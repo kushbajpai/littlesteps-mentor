@@ -2,6 +2,7 @@
 // without an editorial review; the engine's validateContent() checks every activity.
 import activitiesJson from "./activities.json";
 import libraryJson from "./library.json";
+import guidesJson from "./guides.json";
 
 export type CategoryColor = "blue" | "mint" | "peach" | "lavender";
 export type Category = {
@@ -92,3 +93,15 @@ export const categoryById = (id: string): Category =>
 export const activityById = (id: string): Activity | undefined =>
   ACTIVITIES.find((a) => a.id === id) ??
   (id === FALLBACK_ACTIVITY.id ? FALLBACK_ACTIVITY : undefined);
+
+// Play guides (what to set up, the exact words to start with, what to do and say at each step,
+// what to try if the child loses interest, how to finish). {name} becomes the child's nickname.
+export type PlayGuideStep = { do: string; say: string; tip: string };
+export type PlayGuide = {
+  setup: string;
+  invite: string;
+  steps: PlayGuideStep[];
+  stuck: string;
+  wrap: string;
+};
+export const GUIDES = guidesJson as Record<string, PlayGuide>;

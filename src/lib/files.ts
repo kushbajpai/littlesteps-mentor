@@ -1,6 +1,13 @@
 // Browser helpers for files: saving (share sheet on phones, download elsewhere), the A4 practice
 // sheet picture, and shrinking a photo before it's sent to be read.
-import { A4_PRINT, drawPractice, pngWithDpi, practiceSpec, type SheetKind } from "@/lib/engine";
+import {
+  A4_PRINT,
+  drawPractice,
+  pngWithDpi,
+  practiceSpec,
+  type SheetKind,
+  type SheetOptions,
+} from "@/lib/engine";
 
 // On phones the share sheet lets parents save to Photos or Files; elsewhere it's a normal download.
 export async function saveFile(
@@ -30,8 +37,13 @@ export async function saveFile(
 }
 
 // The practice sheet as an A4 PNG: 2480 x 3508 pixels, marked as 300 dpi so it prints at 21 x 29.7 cm.
-export async function practicePng(kind: SheetKind, seed: string, childName: string): Promise<Blob> {
-  const spec = practiceSpec(kind, seed, childName);
+export async function practicePng(
+  kind: SheetKind,
+  seed: string,
+  childName: string,
+  opts?: SheetOptions,
+): Promise<Blob> {
+  const spec = practiceSpec(kind, seed, childName, opts);
   const { width, height, dpi } = A4_PRINT;
   const canvas = document.createElement("canvas");
   canvas.width = width;
