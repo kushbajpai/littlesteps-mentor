@@ -533,13 +533,27 @@ function PracticeSheets() {
   const cur = level ?? auto;
   const opts = { months, interests: child.interests, level: cur };
   const themed = child.interests.filter((x) => PRACTICE_THEMES.includes(x) && x !== "numbers");
-  const make = (kind: SheetKind) => setSheet({ kind, seed: uid() });
+  // Retry a few seeds so "Make a new one" never shows the same sheet again.
+  const make = (kind: SheetKind, lvl = cur) => {
+    const prev = sheet ? practiceSheet(sheet.kind, sheet.seed, child.nickname, opts) : null;
+    let seed = uid();
+    for (let i = 0; i < 8; i++) {
+      if (practiceSheet(kind, seed, child.nickname, { ...opts, level: lvl }) !== prev) break;
+      seed = uid();
+    }
+    setSheet({ kind, seed });
+  };
   async function save() {
     if (!sheet) return;
     setSaving(true);
     try {
       const png = await practicePng(sheet.kind, sheet.seed, child.nickname, opts);
-      const name = { count: "counting", trace: "tracing", pattern: "patterns" }[sheet.kind];
+      const name = {
+        count: "counting",
+        trace: "tracing",
+        pattern: "patterns",
+        colour: "colouring",
+      }[sheet.kind];
       const r = await saveFile(png, `littlesteps-${name}-sheet.png`);
       if (r !== "cancelled")
         toast.success("Saved as an A4 picture. Open it from Photos or Downloads to print.");
@@ -576,7 +590,7 @@ function PracticeSheets() {
               data-testid={`sheet-level-${l.id}`}
               onClick={() => {
                 setLevel(l.id);
-                if (sheet) make(sheet.kind);
+                if (sheet) make(sheet.kind, l.id);
               }}
             >
               {l.name}
@@ -592,6 +606,7 @@ function PracticeSheets() {
             ["count", "Count and write"],
             ["trace", "Trace lines"],
             ["pattern", "What comes next?"],
+            ["colour", "Colouring"],
           ] as const
         ).map(([k, l]) => (
           <Button key={k} variant="outline" size="sm" onClick={() => make(k)}>

@@ -912,7 +912,7 @@ export function playGuide(a: Activity, name = ""): ResolvedGuide {
 // ---------- Practice sheets ----------
 // A sheet is described once as a list of simple drawing items, then drawn as SVG for the
 // on-screen preview and onto a canvas for the PNG picture parents save and print.
-export type SheetKind = "count" | "trace" | "pattern";
+export type SheetKind = "count" | "trace" | "pattern" | "colour";
 type SheetItem =
   | {
       t: "text";
@@ -985,6 +985,7 @@ const PIC_SETS: Record<string, string[]> = {
 };
 export const PRACTICE_THEMES = Object.keys(PIC_SETS);
 const SHAPES = ["circle", "square", "triangle", "diamond", "star", "dot"];
+const PIC_NAME: Record<string, string> = { note: "music note" };
 
 export function practiceSpec(
   kind: SheetKind,
@@ -1008,6 +1009,7 @@ export function practiceSpec(
       .map((x) => x[1]);
   const INK = "#333333",
     WHITE = "#ffffff";
+  let lw = 3; // line width for pictures; colouring pages use thicker lines
   const items: SheetItem[] = [];
   const text = (
     x: number,
@@ -1018,9 +1020,9 @@ export function practiceSpec(
     extra: Partial<Extract<SheetItem, { t: "text" }>> = {},
   ) => items.push({ t: "text", x, y, size, fill, text: str, ...extra });
   const P = (d: string, fill?: string) =>
-    items.push({ t: "path", d, stroke: INK, width: 3, ...(fill ? { fill } : {}) });
+    items.push({ t: "path", d, stroke: INK, width: lw, ...(fill ? { fill } : {}) });
   const C = (x: number, y: number, r: number, fill?: string) =>
-    items.push({ t: "circle", x, y, r, stroke: INK, width: 3, ...(fill ? { fill } : {}) });
+    items.push({ t: "circle", x, y, r, stroke: INK, width: lw, ...(fill ? { fill } : {}) });
   const f = (v: number) => Number(v.toFixed(1));
   const pic = (k: string, x: number, y: number, s: number) => {
     const X = (m: number) => f(x + s * m),
@@ -1038,7 +1040,7 @@ export function practiceSpec(
           w: f(s * 2),
           h: f(s * 2),
           stroke: INK,
-          width: 3,
+          width: lw,
         });
       case "triangle":
         return P(`M${x} ${Y(-1.15)} L${X(1.15)} ${Y(1)} L${X(-1.15)} ${Y(1)} Z`);
@@ -1162,7 +1164,7 @@ export function practiceSpec(
           w: f(s * 1.6),
           h: f(s * 1.1),
           stroke: INK,
-          width: 3,
+          width: lw,
         });
         P(`M${X(-1.05)} ${Y(-0.1)} L${x} ${Y(-1.1)} L${X(1.05)} ${Y(-0.1)} Z`);
         return items.push({
@@ -1172,7 +1174,7 @@ export function practiceSpec(
           w: f(s * 0.44),
           h: f(s * 0.6),
           stroke: INK,
-          width: 3,
+          width: lw,
         });
       case "crown":
         return P(
@@ -1198,8 +1200,12 @@ export function practiceSpec(
     if (pool.length < 5 && !pool.includes(extra)) pool.push(extra);
 
   const title =
-    { count: "Count and write", trace: "Trace the lines", pattern: "What comes next?" }[kind] ||
-    "Practice";
+    {
+      count: "Count and write",
+      trace: "Trace the lines",
+      pattern: "What comes next?",
+      colour: "Colour it in",
+    }[kind] || "Practice";
   text(60, 80, 34, "#222222", title);
   text(
     60,
@@ -1227,7 +1233,7 @@ export function practiceSpec(
       const k = pool[row % pool.length]!,
         y = 240 + row * rowH;
       for (let i = 0; i < count; i++) pic(k, 90 + (i % 5) * gap, y + Math.floor(i / 5) * 75, size);
-      items.push({ t: "rect", x: 580, y: y - 40, w: 120, h: 110, rx: 12, stroke: INK, width: 3 });
+      items.push({ t: "rect", x: 580, y: y - 40, w: 120, h: 110, rx: 12, stroke: INK, width: lw });
     }
   } else if (kind === "trace") {
     text(60, 160, 16, "#777777", "Start at the green dot. Go slowly along the dashes.");
@@ -1314,6 +1320,39 @@ export function practiceSpec(
         bold: true,
       });
     }
+  } else if (kind === "colour") {
+    // Colouring keeps to friendly pictures even when no interests are set.
+    const pics = theme
+      ? pool
+      : shuffle(["sun", "flower", "house", "heart", "star", "ball", "fish", "apple"]);
+    if (level === 1) {
+      const k = pick(pics.slice(0, 3));
+      text(60, 160, 16, "#777777", `Colour the ${PIC_NAME[k] || k}. Any colours you like!`);
+      lw = 7;
+      pic(k, W / 2, 620, 230);
+    } else if (level === 2) {
+      text(60, 160, 16, "#777777", "Colour each picture. Say its name as you colour.");
+      lw = 5;
+      pics.slice(0, 4).forEach((k, i) => {
+        const cx = 220 + (i % 2) * 354,
+          cy = 370 + Math.floor(i / 2) * 400;
+        pic(k, cx, cy, 105);
+        text(cx - (PIC_NAME[k] || k).length * 9, cy + 175, 32, "#555555", PIC_NAME[k] || k);
+      });
+    } else {
+      const kinds = pics.slice(0, 3),
+        colours = shuffle(["red", "yellow", "blue", "green", "orange", "pink"]).slice(0, 3);
+      text(60, 160, 16, "#777777", "Read the colour key. Colour every picture the right colour.");
+      lw = 3;
+      kinds.forEach((k, i) => {
+        const y = 225 + i * 62;
+        pic(k, 95, y, 22);
+        text(140, y + 9, 26, "#333333", `= ${colours[i]}`);
+      });
+      lw = 4;
+      const grid = shuffle([...kinds, ...kinds, ...kinds, ...kinds]);
+      grid.forEach((k, i) => pic(k, 130 + (i % 4) * 180, 520 + Math.floor(i / 4) * 170, 52));
+    }
   } else {
     text(60, 160, 16, "#777777", "Look at each row. Draw the picture that comes next in the box.");
     const PATTERNS = [
@@ -1342,7 +1381,7 @@ export function practiceSpec(
           h: 88,
           rx: 10,
           stroke: INK,
-          width: 3,
+          width: lw,
           dash: [8, 6],
         });
       });
